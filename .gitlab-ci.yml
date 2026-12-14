@@ -14,6 +14,11 @@ spec:
       default: 'self-hosted'
 ---
 
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
 stages:
   - build
 
@@ -25,6 +30,9 @@ master-deploy:
     GIT_STRATEGY: clone
     GIT_DEPTH: "0"
     GIT_SUBMODULE_STRATEGY: recursive
+    GIT_BRANCH: $CI_COMMIT_REF_NAME
+    GIT_COMMIT: $CI_COMMIT_SHA
+    BUILD_ID: $CI_PIPELINE_IID
     RELEASE_ENABLED: "$[[ inputs.release ]]"
     RELEASE_LATEST: "$[[ inputs.latest ]]"
     JAVA_VERSION: "$[[ inputs.java-version ]]"
@@ -61,9 +69,9 @@ master-deploy:
 
     - |
       echo "Resolve release info"
-      version="$(grep -E '^[[:space:]]*version[[:space:]]*=' gradle.properties | head -n 1 | cut -d '=' -f 2- | tr -d '[:space:]')"
+      version="$(grep -E '^[[:space:]]*version[[:space:]]*=' build.gradle.kts | head -n 1 | sed -E 's/^[^=]*=[[:space:]]*"?([^"[:space:]]+)"?.*$/\1/')"
       if [ -z "$version" ]; then
-        echo "No version declared in gradle.properties" >&2
+        echo "No version declared in build.gradle.kts" >&2
         exit 1
       fi
       previous="$(git tag --list --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$version" | head -n 1 || true)"
@@ -99,10 +107,10 @@ master-deploy:
         auth="PRIVATE-TOKEN: ${token}"
 
         shopt -s nullglob
-        jars=(build/libs/*-"${version}".jar)
+        jars=(plugin-*/build/libs/*.jar)
         shopt -u nullglob
         if [ "${#jars[@]}" -eq 0 ]; then
-          echo "No artifacts matching build/libs/*-${version}.jar" >&2
+          echo "No artifacts matching plugin-*/build/libs/*.jar" >&2
           exit 1
         fi
 
