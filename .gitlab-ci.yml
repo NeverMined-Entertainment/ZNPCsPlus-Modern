@@ -8,7 +8,7 @@ spec:
       default: 'true'
     java-version:
       description: 'JDK version to build with'
-      default: '16'
+      default: '17'
     runner-tag:
       description: 'Tag of the self-hosted runner that should pick up the job'
       default: 'self-hosted'
