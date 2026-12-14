@@ -1,25 +1,158 @@
-variables:
-  DEPLOY_RELEASE:
-    value: "true"
-    options: ["true", "false"]
-    description: 'Create a GitLab release'
-  DEPLOY_LATEST:
-    value: "true"
-    options: ["true", "false"]
-    description: 'Make release latest'
+spec:
+  inputs:
+    release:
+      description: 'Create a GitLab release ("true" / "false")'
+      default: 'true'
+    latest:
+      description: 'Make release latest ("true" / "false")'
+      default: 'true'
+    java-version:
+      description: 'JDK version to build with'
+      default: '16'
+    runner-tag:
+      description: 'Tag of the self-hosted runner that should pick up the job'
+      default: 'self-hosted'
+---
 
-workflow:
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "web"
-    - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      variables:
-        DEPLOY_RELEASE: "true"
-        DEPLOY_LATEST: "true"
+stages:
+  - build
 
-include:
-  - project: 'hotmine/infrastructure/CI-CD'
-    ref: master
-    file: '.gitlab/workflows/master-deploy.yml'
-    inputs:
-      release: $DEPLOY_RELEASE
-      latest: $DEPLOY_LATEST
+master-deploy:
+  stage: build
+  tags:
+    - $[[ inputs.runner-tag ]]
+  variables:
+    GIT_STRATEGY: clone
+    GIT_DEPTH: "0"
+    GIT_SUBMODULE_STRATEGY: recursive
+    RELEASE_ENABLED: "$[[ inputs.release ]]"
+    RELEASE_LATEST: "$[[ inputs.latest ]]"
+    JAVA_VERSION: "$[[ inputs.java-version ]]"
+  script:
+    - |
+      echo "Checking required tools"
+      for tool in curl jq tar git; do
+        command -v "$tool" > /dev/null || { echo "'$tool' is required on the runner" >&2; exit 1; }
+      done
+
+    - |
+      echo "Set up Temurin JDK ${JAVA_VERSION}"
+      case "$(uname -m)" in
+        x86_64|amd64) arch="x64" ;;
+        aarch64|arm64) arch="aarch64" ;;
+        *) arch="$(uname -m)" ;;
+      esac
+      jdk_dir="${JDK_CACHE_DIR:-$HOME/.cache/ci-jdks}/temurin-${JAVA_VERSION}-${arch}"
+      if [ ! -x "${jdk_dir}/bin/java" ]; then
+        tmp_dir="$(mktemp -d)"
+        curl -fsSL "https://api.adoptium.net/v3/binary/latest/${JAVA_VERSION}/ga/linux/${arch}/jdk/hotspot/normal/eclipse" \
+          | tar -xz -C "$tmp_dir" --strip-components=1
+        mkdir -p "$(dirname "$jdk_dir")"
+        rm -rf "$jdk_dir"
+        mv "$tmp_dir" "$jdk_dir"
+      fi
+      export JAVA_HOME="$jdk_dir"
+      export PATH="${JAVA_HOME}/bin:${PATH}"
+      java -version
+
+    - chmod +x gradlew
+
+    - ./gradlew clean shadowJar
+
+    - |
+      echo "Resolve release info"
+      version="$(grep -E '^[[:space:]]*version[[:space:]]*=' gradle.properties | head -n 1 | cut -d '=' -f 2- | tr -d '[:space:]')"
+      if [ -z "$version" ]; then
+        echo "No version declared in gradle.properties" >&2
+        exit 1
+      fi
+      previous="$(git tag --list --sort=-v:refname | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | grep -vx "$version" | head -n 1 || true)"
+      if [ -n "$previous" ]; then
+        changelog="${CI_PROJECT_URL}/-/compare/${previous}...${version}"
+      else
+        changelog="${CI_PROJECT_URL}/-/commits/${version}"
+      fi
+      title="${CI_PROJECT_NAME} ${version}"
+      body="**Full Changelog**: ${changelog}"
+      echo "version=${version}"
+      echo "title=${title}"
+      echo "body=${body}"
+
+    - |
+      if [ "$RELEASE_ENABLED" != "true" ]; then
+        echo "Release disabled, skipping"
+      else
+        echo "Create GitLab Release ${version}"
+
+        props="${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
+        token="${GITLAB_PRIVATE_TOKEN:-}"
+        if [ -z "$token" ] && [ -f "$props" ]; then
+          token="$(grep -E '^[[:space:]]*gitLabGroupToken[[:space:]]*[=:]' "$props" | head -n 1 \
+            | sed -E 's/^[[:space:]]*gitLabGroupToken[[:space:]]*[=:][[:space:]]*//; s/[[:space:]]*$//')"
+        fi
+        if [ -z "$token" ]; then
+          echo "gitLabGroupToken not found in ${props}" >&2
+          exit 1
+        fi
+
+        api="${CI_API_V4_URL}/projects/${CI_PROJECT_ID}"
+        auth="PRIVATE-TOKEN: ${token}"
+
+        shopt -s nullglob
+        jars=(build/libs/*-"${version}".jar)
+        shopt -u nullglob
+        if [ "${#jars[@]}" -eq 0 ]; then
+          echo "No artifacts matching build/libs/*-${version}.jar" >&2
+          exit 1
+        fi
+
+        released_at=""
+        if [ "$RELEASE_LATEST" = "true" ]; then
+          released_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        else
+          newest="$(curl -fsS --header "$auth" "${api}/releases?order_by=released_at&sort=desc&per_page=20" \
+            | jq -r --arg tag "$version" '[.[] | select(.tag_name != $tag)][0].released_at // empty')"
+          if [ -n "$newest" ]; then
+            released_at="$(date -u -d "@$(( $(date -u -d "$newest" +%s) - 1 ))" +%Y-%m-%dT%H:%M:%SZ)"
+          fi
+        fi
+
+        payload="$(jq -n \
+          --arg name "$title" \
+          --arg tag "$version" \
+          --arg ref "$CI_COMMIT_SHA" \
+          --arg desc "$body" \
+          --arg at "$released_at" \
+          '{name: $name, tag_name: $tag, ref: $ref, description: $desc} + (if $at == "" then {} else {released_at: $at} end)')"
+
+        status="$(curl -sS -o /dev/null -w '%{http_code}' --header "$auth" "${api}/releases/${version}")"
+        if [ "$status" = "200" ]; then
+          echo "Release ${version} exists, updating"
+          curl -fsS -X PUT --header "$auth" --header "Content-Type: application/json" \
+            --data "$payload" "${api}/releases/${version}" > /dev/null
+        else
+          curl -fsS -X POST --header "$auth" --header "Content-Type: application/json" \
+            --data "$payload" "${api}/releases" > /dev/null
+        fi
+
+        existing_links="$(curl -fsS --header "$auth" "${api}/releases/${version}/assets/links")"
+        for jar in "${jars[@]}"; do
+          file="$(basename "$jar")"
+          package_url="${api}/packages/generic/${CI_PROJECT_NAME}/${version}/${file}"
+
+          echo "Uploading ${file}"
+          curl -fsS --header "$auth" --upload-file "$jar" "$package_url" > /dev/null
+
+          for link_id in $(echo "$existing_links" | jq -r --arg n "$file" '.[] | select(.name == $n) | .id'); do
+            curl -fsS -X DELETE --header "$auth" "${api}/releases/${version}/assets/links/${link_id}" > /dev/null
+          done
+
+          curl -fsS -X POST --header "$auth" --header "Content-Type: application/json" \
+            --data "$(jq -n --arg n "$file" --arg u "$package_url" \
+              '{name: $n, url: $u, direct_asset_path: ("/" + $n), link_type: "package"}')" \
+            "${api}/releases/${version}/assets/links" > /dev/null
+        done
+
+        echo "Release available at ${CI_PROJECT_URL}/-/releases/${version}"
+      fi
+
