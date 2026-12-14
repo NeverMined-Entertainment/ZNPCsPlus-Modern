@@ -19,8 +19,12 @@ import lol.pyr.znpcsplus.util.Viewable;
 
 public class HologramItem extends HologramLine<ItemStack> {
     public HologramItem(Viewable viewable, EntityPropertyRegistryImpl propertyRegistry, PacketFactory packetFactory, NpcLocation location, ItemStack item) {
-        super(viewable, item, packetFactory, EntityTypes.ITEM, location);
+        super(viewable, item, packetFactory, EntityTypes.ITEM, offsetLocation(location));
         addProperty(propertyRegistry.getByName("holo_item"));
+    }
+
+    private static NpcLocation offsetLocation(NpcLocation location) {
+        return location == null ? null : location.withY(location.getY() + 2.05);
     }
 
     @SuppressWarnings("unchecked")
@@ -32,7 +36,12 @@ public class HologramItem extends HologramLine<ItemStack> {
 
     @Override
     public void setLocation(NpcLocation location) {
-        super.setLocation(location.withY(location.getY() + 2.05));
+        super.setLocation(offsetLocation(location));
+    }
+
+    @Override
+    public void setLocation(NpcLocation location, boolean teleport) {
+        super.setLocation(offsetLocation(location), teleport);
     }
 
     public static boolean ensureValidItemInput(String in) {

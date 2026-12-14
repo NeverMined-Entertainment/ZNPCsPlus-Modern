@@ -28,8 +28,7 @@ public class HoloSetCommand implements CommandHandler {
         if (line < 0 || line >= hologram.getLines().size())
             context.halt(Component.text("Invalid line number!", NamedTextColor.RED));
         context.ensureArgsNotEmpty();
-        hologram.removeLine(line);
-        hologram.insertLine(line, context.dumpAllArgs());
+        hologram.setLine(line, context.dumpAllArgs());
         context.send(Component.text("NPC line set!", NamedTextColor.GREEN));
     }
 

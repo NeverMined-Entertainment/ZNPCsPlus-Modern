@@ -7,7 +7,6 @@ import lol.pyr.znpcsplus.api.hologram.Hologram;
 import lol.pyr.znpcsplus.config.ConfigManager;
 import lol.pyr.znpcsplus.entity.EntityPropertyRegistryImpl;
 import lol.pyr.znpcsplus.packets.PacketFactory;
-import lol.pyr.znpcsplus.util.FutureUtil;
 import lol.pyr.znpcsplus.util.NpcLocation;
 import lol.pyr.znpcsplus.util.Viewable;
 import net.kyori.adventure.text.Component;
@@ -17,8 +16,8 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.stream.Collectors;
 
 public class HologramImpl extends Viewable implements Hologram {
     private final ConfigManager configManager;
@@ -41,15 +40,17 @@ public class HologramImpl extends Viewable implements Hologram {
     }
 
     public void addTextLineComponent(Component line) {
-        HologramText newLine = new HologramText(this, propertyRegistry, packetFactory, null, line);
-        lines.add(newLine);
-        relocateLines();
-        for (Player viewer : getViewers()) newLine.show(viewer.getPlayer());
+        synchronized (lines) {
+            NpcLocation targetLocation = lineLocation(lines.size(), lines.size() + 1);
+            HologramText newLine = new HologramText(this, propertyRegistry, packetFactory, targetLocation, line);
+            lines.add(newLine);
+            relocateLines();
+            for (Player viewer : getViewers()) newLine.show(viewer);
+        }
     }
 
     public void addTextLine(String line) {
-        Component component = line.contains("§") ? Component.text(line) : MiniMessageProvider.get().deserialize(line);
-        addTextLineComponent(textSerializer.deserialize(textSerializer.serialize(component)));
+        addTextLineComponent(deserializeText(line));
     }
 
     public void addItemLineStack(org.bukkit.inventory.ItemStack item) {
@@ -61,14 +62,18 @@ public class HologramImpl extends Viewable implements Hologram {
     }
 
     public void addItemLinePEStack(ItemStack item) {
-        HologramItem newLine = new HologramItem(this, propertyRegistry, packetFactory, null, item);
-        lines.add(newLine);
-        relocateLines();
-        for (Player viewer : getViewers()) newLine.show(viewer.getPlayer());
+        synchronized (lines) {
+            NpcLocation targetLocation = lineLocation(lines.size(), lines.size() + 1);
+            HologramItem newLine = new HologramItem(this, propertyRegistry, packetFactory, targetLocation, item);
+            lines.add(newLine);
+            relocateLines();
+            for (Player viewer : getViewers()) newLine.show(viewer);
+        }
     }
 
+    @Override
     public void addLine(String line) {
-        if (line.toLowerCase().startsWith("item:")) {
+        if (isItemLine(line)) {
             addItemLine(line.substring(5));
         } else {
             addTextLine(line);
@@ -76,41 +81,59 @@ public class HologramImpl extends Viewable implements Hologram {
     }
 
     public Component getLineTextComponent(int index) {
-        return ((HologramText) lines.get(index)).getValue();
-    }
-
-    public String getLine(int index) {
-        if (lines.get(index) instanceof HologramItem) {
-            return ((HologramItem) lines.get(index)).serialize();
-        } else {
-            return textSerializer.serialize(getLineTextComponent(index));
+        synchronized (lines) {
+            return ((HologramText) lines.get(index)).getValue();
         }
     }
 
+    @Override
+    public String getLine(int index) {
+        synchronized (lines) {
+            HologramLine<?> line = lines.get(index);
+            if (line instanceof HologramItem) {
+                return ((HologramItem) line).serialize();
+            } else {
+                return textSerializer.serialize(((HologramText) line).getValue());
+            }
+        }
+    }
+
+    @Override
     public void removeLine(int index) {
-        HologramLine<?> line = lines.remove(index);
-        for (Player viewer : getViewers()) line.hide(viewer);
-        relocateLines();
+        synchronized (lines) {
+            HologramLine<?> line = lines.remove(index);
+            for (Player viewer : getViewers()) line.hide(viewer);
+            relocateLines();
+        }
     }
 
     public List<HologramLine<?>> getLines() {
-        return Collections.unmodifiableList(lines);
+        synchronized (lines) {
+            return Collections.unmodifiableList(new ArrayList<>(lines));
+        }
     }
 
+    @Override
     public void clearLines() {
-        UNSAFE_hideAll();
-        lines.clear();
+        synchronized (lines) {
+            UNSAFE_hideAll();
+            lines.clear();
+        }
     }
 
     public void insertTextLineComponent(int index, Component line) {
-        HologramText newLine = new HologramText(this, propertyRegistry, packetFactory, null, line);
-        lines.add(index, newLine);
-        relocateLines();
-        for (Player viewer : getViewers()) newLine.show(viewer.getPlayer());
+        synchronized (lines) {
+            if (index < 0 || index > lines.size()) throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + lines.size());
+            NpcLocation targetLocation = lineLocation(index, lines.size() + 1);
+            HologramText newLine = new HologramText(this, propertyRegistry, packetFactory, targetLocation, line);
+            lines.add(index, newLine);
+            relocateLines();
+            for (Player viewer : getViewers()) newLine.show(viewer);
+        }
     }
 
     public void insertTextLine(int index, String line) {
-        insertTextLineComponent(index, textSerializer.deserialize(textSerializer.serialize(MiniMessageProvider.get().deserialize(line))));
+        insertTextLineComponent(index, deserializeText(line));
     }
 
     public void insertItemLineStack(int index, org.bukkit.inventory.ItemStack item) {
@@ -118,39 +141,116 @@ public class HologramImpl extends Viewable implements Hologram {
     }
 
     public void insertItemLinePEStack(int index, ItemStack item) {
-        HologramItem newLine = new HologramItem(this, propertyRegistry, packetFactory, null, item);
-        lines.add(index, newLine);
-        relocateLines();
-        for (Player viewer : getViewers()) newLine.show(viewer.getPlayer());
+        synchronized (lines) {
+            if (index < 0 || index > lines.size()) throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + lines.size());
+            NpcLocation targetLocation = lineLocation(index, lines.size() + 1);
+            HologramItem newLine = new HologramItem(this, propertyRegistry, packetFactory, targetLocation, item);
+            lines.add(index, newLine);
+            relocateLines();
+            for (Player viewer : getViewers()) newLine.show(viewer);
+        }
     }
 
     public void insertItemLine(int index, String item) {
         insertItemLinePEStack(index, HologramItem.deserialize(item));
     }
 
+    @Override
     public void insertLine(int index, String line) {
-        if (line.toLowerCase().startsWith("item:")) {
+        if (isItemLine(line)) {
             insertItemLine(index, line.substring(5));
         } else {
             insertTextLine(index, line);
         }
     }
 
+    public void setTextLineComponent(int index, Component line) {
+        synchronized (lines) {
+            HologramLine<?> existing = lines.get(index);
+            NpcLocation targetLocation = lineLocation(index, lines.size());
+            lines.set(index, updateOrReplaceTextLine(existing, line, targetLocation));
+        }
+    }
+
+    public void setTextLine(int index, String line) {
+        setTextLineComponent(index, deserializeText(line));
+    }
+
+    public void setItemLineStack(int index, org.bukkit.inventory.ItemStack item) {
+        setItemLinePEStack(index, SpigotConversionUtil.fromBukkitItemStack(item));
+    }
+
+    public void setItemLine(int index, String serializedItem) {
+        setItemLinePEStack(index, HologramItem.deserialize(serializedItem));
+    }
+
+    public void setItemLinePEStack(int index, ItemStack item) {
+        synchronized (lines) {
+            HologramLine<?> existing = lines.get(index);
+            NpcLocation targetLocation = lineLocation(index, lines.size());
+            lines.set(index, updateOrReplaceItemLine(existing, item, targetLocation));
+        }
+    }
+
+    @Override
+    public void setLine(int index, String line) {
+        if (isItemLine(line)) {
+            setItemLine(index, line.substring(5));
+        } else {
+            setTextLine(index, line);
+        }
+    }
+
+    @Override
+    public void setLines(List<String> newLines) {
+        Objects.requireNonNull(newLines, "lines cannot be null");
+        synchronized (lines) {
+            int oldSize = lines.size();
+            int newSize = newLines.size();
+            int diff = oldSize - newSize;
+            if (diff > 0) {
+                for (int i = 0; i < diff; i++) {
+                    HologramLine<?> removed = lines.get(i);
+                    for (Player viewer : getViewers()) removed.hide(viewer);
+                }
+            }
+            List<HologramLine<?>> updated = new ArrayList<>(newSize);
+            // Match existing lines from the bottom up so each reused entity stays at its exact Y without teleporting
+            for (int newIndex = 0; newIndex < newSize; newIndex++) {
+                int oldIndex = newIndex + diff;
+                HologramLine<?> existing = oldIndex >= 0 ? lines.get(oldIndex) : null;
+                NpcLocation targetLocation = lineLocation(newIndex, newSize);
+                updated.add(updateOrReplaceLine(existing, newLines.get(newIndex), targetLocation));
+            }
+            lines.clear();
+            lines.addAll(updated);
+        }
+    }
+
     @Override
     public int lineCount() {
-        return lines.size();
+        synchronized (lines) {
+            return lines.size();
+        }
     }
 
     @Override
     protected CompletableFuture<Void> UNSAFE_show(Player player) {
-        return FutureUtil.allOf(lines.stream()
-            .map(line -> line.show(player))
-            .collect(Collectors.toList()));
+        List<CompletableFuture<Void>> futures;
+        synchronized (lines) {
+            futures = new ArrayList<>(lines.size());
+            for (HologramLine<?> line : lines) {
+                futures.add(line.show(player));
+            }
+        }
+        return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
     }
 
     @Override
     protected void UNSAFE_hide(Player player) {
-        for (HologramLine<?> line : lines) line.hide(player);
+        synchronized (lines) {
+            for (HologramLine<?> line : lines) line.hide(player);
+        }
     }
 
     @Override
@@ -169,12 +269,16 @@ public class HologramImpl extends Viewable implements Hologram {
 
     public void refresh() {
         lastRefresh = System.currentTimeMillis();
-        for (HologramLine<?> line : lines) for (Player viewer : getViewers()) line.refreshMeta(viewer);
+        synchronized (lines) {
+            for (HologramLine<?> line : lines) for (Player viewer : getViewers()) line.refreshMeta(viewer);
+        }
     }
 
     public void setLocation(NpcLocation location) {
-        this.location = location;
-        relocateLines();
+        synchronized (lines) {
+            this.location = location;
+            relocateLines();
+        }
     }
 
     private void relocateLines() {
@@ -186,9 +290,87 @@ public class HologramImpl extends Viewable implements Hologram {
         }
     }
 
+    private NpcLocation lineLocation(int index, int totalLines) {
+        double lineSpacing = configManager.getConfig().lineSpacing();
+        double height = location.getY() + (totalLines - 1 - index) * lineSpacing + getOffset();
+        return location.withY(height);
+    }
+
+    private Component deserializeText(String line) {
+        Component component = line.contains("§") ? Component.text(line) : MiniMessageProvider.get().deserialize(line);
+        return textSerializer.deserialize(textSerializer.serialize(component));
+    }
+
+    private boolean isItemLine(String line) {
+        return line.toLowerCase().startsWith("item:");
+    }
+
+    private HologramLine<?> updateOrReplaceLine(HologramLine<?> existing, String rawLine, NpcLocation targetLocation) {
+        if (isItemLine(rawLine)) {
+            return updateOrReplaceItemLine(existing, HologramItem.deserialize(rawLine.substring(5)), targetLocation);
+        }
+        return updateOrReplaceTextLine(existing, deserializeText(rawLine), targetLocation);
+    }
+
+    private HologramLine<?> updateOrReplaceTextLine(HologramLine<?> existing, Component newText, NpcLocation targetLocation) {
+        if (existing instanceof HologramText) {
+            HologramText textLine = (HologramText) existing;
+            boolean wasBlank = textLine.isBlank();
+            boolean nowBlank = HologramText.isBlank(newText);
+            if (wasBlank && nowBlank) {
+                textLine.setLocation(targetLocation, false);
+                return textLine;
+            }
+            if (wasBlank) {
+                textLine.setLocation(targetLocation, false);
+                textLine.setValue(newText);
+                for (Player viewer : getViewers()) textLine.show(viewer);
+                return textLine;
+            }
+            if (nowBlank) {
+                for (Player viewer : getViewers()) textLine.hide(viewer);
+                textLine.setValue(newText);
+                textLine.setLocation(targetLocation, false);
+                return textLine;
+            }
+            textLine.setLocation(targetLocation);
+            if (!Objects.equals(textLine.getValue(), newText)) {
+                textLine.setValue(newText);
+                for (Player viewer : getViewers()) textLine.refreshMeta(viewer);
+            }
+            return textLine;
+        }
+        if (existing != null) {
+            for (Player viewer : getViewers()) existing.hide(viewer);
+        }
+        HologramText newLine = new HologramText(this, propertyRegistry, packetFactory, targetLocation, newText);
+        for (Player viewer : getViewers()) newLine.show(viewer);
+        return newLine;
+    }
+
+    private HologramLine<?> updateOrReplaceItemLine(HologramLine<?> existing, ItemStack newItem, NpcLocation targetLocation) {
+        if (existing instanceof HologramItem) {
+            HologramItem itemLine = (HologramItem) existing;
+            itemLine.setLocation(targetLocation);
+            if (!Objects.equals(itemLine.getValue(), newItem)) {
+                itemLine.setValue(newItem);
+                for (Player viewer : getViewers()) itemLine.refreshMeta(viewer);
+            }
+            return itemLine;
+        }
+        if (existing != null) {
+            for (Player viewer : getViewers()) existing.hide(viewer);
+        }
+        HologramItem newLine = new HologramItem(this, propertyRegistry, packetFactory, targetLocation, newItem);
+        for (Player viewer : getViewers()) newLine.show(viewer);
+        return newLine;
+    }
+
     public void setOffset(double offset) {
-        this.offset = offset;
-        relocateLines();
+        synchronized (lines) {
+            this.offset = offset;
+            relocateLines();
+        }
     }
 
     public double getOffset() {

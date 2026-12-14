@@ -50,6 +50,10 @@ public class HologramLine<M> implements PropertyHolder {
         entity.setLocation(location);
     }
 
+    public void setLocation(NpcLocation location, boolean teleport) {
+        entity.setLocation(location, teleport);
+    }
+
     public int getEntityId() {
         return entity.getEntityId();
     }

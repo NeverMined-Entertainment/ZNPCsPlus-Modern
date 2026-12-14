@@ -26,7 +26,7 @@ public class PacketEntity implements PropertyHolder {
     private final UUID uuid;
 
     private final EntityType type;
-    private NpcLocation location;
+    private volatile NpcLocation location;
 
     private PacketEntity vehicle;
     private Integer vehicleId;
@@ -59,28 +59,42 @@ public class PacketEntity implements PropertyHolder {
     }
 
     public void setLocation(NpcLocation location) {
+        setLocation(location, true);
+    }
+
+    public void setLocation(NpcLocation location, boolean teleport) {
+        if (Objects.equals(this.location, location)) return;
         this.location = location;
         if (vehicle != null) {
-            vehicle.setLocation(location.withY(location.getY() - 0.9));
+            vehicle.setLocation(location.withY(location.getY() - 0.9), teleport);
             return;
         }
+        if (!teleport) return;
         for (Player viewer : viewable.getViewers()) packetFactory.teleportEntity(viewer, this);
     }
 
     public CompletableFuture<Void> spawn(Player player) {
-        return FutureUtil.exceptionPrintingRunAsync(() -> {
-            if (type == EntityTypes.PLAYER) packetFactory.spawnPlayer(player, this, properties).join();
-            else packetFactory.spawnEntity(player, this, properties);
-            if (vehicle != null) {
-                setVehicle(vehicle);
-            }
-            if (vehicleId != null) {
-                packetFactory.setPassengers(player, vehicleId, this.getEntityId());
-            }
-            if (passengers != null) {
-                packetFactory.setPassengers(player, this.getEntityId(), passengers.stream().mapToInt(Integer::intValue).toArray());
-            }
-        });
+        if (type == EntityTypes.PLAYER) {
+            return FutureUtil.exceptionPrintingRunAsync(() -> {
+                packetFactory.spawnPlayer(player, this, properties).join();
+                applyPassengersOnSpawn(player);
+            });
+        }
+        packetFactory.spawnEntity(player, this, properties);
+        applyPassengersOnSpawn(player);
+        return CompletableFuture.completedFuture(null);
+    }
+
+    private void applyPassengersOnSpawn(Player player) {
+        if (vehicle != null) {
+            setVehicle(vehicle);
+        }
+        if (vehicleId != null) {
+            packetFactory.setPassengers(player, vehicleId, this.getEntityId());
+        }
+        if (passengers != null) {
+            packetFactory.setPassengers(player, this.getEntityId(), passengers.stream().mapToInt(Integer::intValue).toArray());
+        }
     }
 
     public void setHeadRotation(Player player, float yaw, float pitch) {

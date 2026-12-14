@@ -1,5 +1,7 @@
 package lol.pyr.znpcsplus.api.hologram;
 
+import java.util.List;
+
 /**
  * Represents a hologram
  */
@@ -39,6 +41,22 @@ public interface Hologram {
      * @param line  The line to insert
      */
     void insertLine(int index, String line);
+
+    /**
+     * Replaces a line in the hologram in place
+     * Note: to set an item line, pass "item:&#60;item&#62;" as the line
+     *
+     * @param index The index of the line to set
+     * @param line  The new line content
+     */
+    void setLine(int index, String line);
+
+    /**
+     * Replaces all lines in the hologram in place, reusing existing line entities where possible
+     *
+     * @param lines The new lines to display
+     */
+    void setLines(List<String> lines);
 
     /**
      * Gets the number of lines in the hologram

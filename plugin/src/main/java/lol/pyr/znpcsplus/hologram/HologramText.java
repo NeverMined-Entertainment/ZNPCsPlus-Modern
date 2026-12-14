@@ -21,10 +21,35 @@ public class HologramText extends HologramLine<Component> {
         addProperty(propertyRegistry.getByName("invisible"));
     }
 
+    public boolean isBlank() {
+        return isBlank(getValue());
+    }
+
+    public static boolean isBlank(Component component) {
+        return BLANK.equals(component);
+    }
+
     @Override
     public CompletableFuture<Void> show(Player player) {
-        if (getValue().equals(BLANK)) return CompletableFuture.completedFuture(null);
+        if (isBlank()) return CompletableFuture.completedFuture(null);
         return super.show(player);
+    }
+
+    @Override
+    protected void hide(Player player) {
+        if (isBlank()) return;
+        super.hide(player);
+    }
+
+    @Override
+    public void refreshMeta(Player player) {
+        if (isBlank()) return;
+        super.refreshMeta(player);
+    }
+
+    @Override
+    public void setLocation(NpcLocation location) {
+        super.setLocation(location, !isBlank());
     }
 
     @SuppressWarnings("unchecked")
